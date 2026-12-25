@@ -38,7 +38,7 @@ Claude has no memory between sessions by default. This repo fixes that with plai
 | `.claude/commands/` | Your own slash commands. The personal OS commands come from the plugin, as `/personal-os:<name>`. |
 | `.claude/skills/` | Skills: know-how Claude loads automatically when a task matches. |
 | `.claude/agents/` | Agents: specialists Claude hands a whole job to. |
-| `.claude/personal-os.json` | Marks this folder as a personal OS. The plugin's hooks run only in folders that have it. |
+| `.claude/personal-os.json` | Marks this folder as a personal OS. The plugin's hooks run only in folders that have it. Also holds the optional daily log settings, `log-shrink` and `log-shrink-above-mb`. |
 | `.claude/memory/` | Standing facts Claude should always know, indexed by `MEMORY.md`. |
 
 **Conventions:**

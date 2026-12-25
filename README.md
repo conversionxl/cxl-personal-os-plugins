@@ -123,6 +123,17 @@ Keep them. Run `/personal-os:setup` in the folder you already use. If it holds f
 
 The plugin is installed once for your whole account, so its hooks would otherwise run in every folder you open. They run only where `/personal-os:setup` has written `.claude/personal-os.json`. Delete that file to switch them off in a folder. In a folder cloned from a starter repo, which runs its own copies from `.claude/hooks/`, they stay off even with the marker, so you never get two daily logs.
 
+## Very large days
+
+A day with a lot of work can be too large for Claude to read in one go. Over 1.5 MB, the plugin tries to shorten the day first and writes the log from that: what you and Claude said, short tool inputs and tool errors, without tool output. Your transcripts are not changed. To change this in a folder, add either line to its `.claude/personal-os.json`:
+
+| Setting | Values |
+|---|---|
+| `"log-shrink"` | `"large"` (default): shorten only days over the limit. `"always"`: shorten every day |
+| `"log-shrink-above-mb"` | The limit in MB. Default `1.5`. Measured after long pieces of text are cut: one session when it closes, the whole day when a past day is filled in |
+
+A day can still be too large after this. If Claude doesn't return a log, the next session start tells you which day.
+
 ## Workshop plugins
 
 Each workshop has its own plugin in its own marketplace. Add each one from **Customize → Plugins** the same way as personal-os, then run its setup in your personal OS folder. The same rules apply: install from Customize → Plugins, don't download the repository, and keep one copy.

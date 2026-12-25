@@ -40,7 +40,8 @@ if [ -d "$lock" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +120 2>/dev/null)" ]
   rmdir "$lock" 2>/dev/null
 fi
 mkdir "$lock" 2>/dev/null || exit 0
-trap 'rmdir "$lock" 2>/dev/null' EXIT
+day="" tmp="" err=""
+trap 'rmdir "$lock" 2>/dev/null; rm -f "$day" ${day:+"$day.small"} "$tmp" "$err"' EXIT
 
 # Index every transcript by every date it actually contains, as
 # "<date>\t<first-timestamp-on-that-date>\t<file>", sorted so same-day sessions
@@ -95,31 +96,41 @@ while IFS= read -r d; do
   # and the generated log is APPENDED below rather than replacing anything.
   [ -e "$out" ] && is_valid_log "$out" && continue
 
-  tmp="$(mktemp)"
+  # Feed only the lines belonging to this date. A multi-day transcript would
+  # otherwise put the same four days of work into four identical logs.
+  # Long strings (file dumps, tool results, pasted data) are truncated, and a
+  # day that is still very large is shrunk: an over-long prompt returns no log
+  # at all, which reads on disk exactly like a day where nothing happened.
+  day="$(mktemp)" && tmp="$(mktemp)" && err="$(mktemp)" || exit 0
+  files="$(printf '%s\n' "$index" | awk -F"$TAB" -v dd="$d" '$1==dd {print $3}')"
+  while IFS= read -r f; do
+    jq -c --arg dd "$d" --argjson cap "$LOG_STR_CAP" '
+      def localday: (.timestamp // "") as $t | if $t == "" then "" else (try ($t | sub("\\.[0-9]+"; "") | fromdateiso8601 | strflocaltime("%Y-%m-%d")) catch $t[0:10]) end;
+      select(localday == $dd)
+      | walk(if type == "string" and (length > $cap) then .[0:$cap] + "…[truncated]" else . end)
+    ' "$f" 2>/dev/null
+  done <<< "$files" > "$day"
+  if should_shrink "$VAULT" "$day"; then
+    printf '%s\n' "$files" | shrink_day "$VAULT" "$d" "$day"
+  fi
+
   {
     cat "$prompt"
     printf "\n\nToday's date: %s\n\n=== SESSION TRANSCRIPT (JSONL, one message per line) ===\n" "$d"
-    # Feed only the lines belonging to this date. A multi-day transcript would
-    # otherwise put the same four days of work into four identical logs.
-    # Long strings (file dumps, tool results, pasted data) are truncated: a busy
-    # day can exceed the model's context, and an over-long prompt returns no log
-    # at all, which reads on disk exactly like a day where nothing happened.
-    printf '%s\n' "$index" | awk -F"$TAB" -v dd="$d" '$1==dd {print $3}' | while IFS= read -r f; do
-      jq -c --arg dd "$d" --argjson cap "$LOG_STR_CAP" '
-        def localday: (.timestamp // "") as $t | if $t == "" then "" else (try ($t | sub("\\.[0-9]+"; "") | fromdateiso8601 | strflocaltime("%Y-%m-%d")) catch $t[0:10]) end;
-        select(localday == $dd)
-        | walk(if type == "string" and (length > $cap) then .[0:$cap] + "…[truncated]" else . end)
-      ' "$f" 2>/dev/null
-    done
-  } | CC_AUTO_SHUTDOWN=1 "$CLAUDE_BIN" -p --no-session-persistence --model sonnet > "$tmp" 2>/dev/null
+    cat "$day"
+  } | run_generator "$CLAUDE_BIN" > "$tmp" 2>"$err"
+  rc=$?
+  rm -f "$day"
 
   # Write only if we got back a valid log. Where the day already holds
   # hand-authored content, append under its own heading so the existing
   # snapshot survives; otherwise take the file, provided nothing raced us to it.
   if ! is_valid_log "$tmp"; then
-    rm -f "$tmp"
+    record_log_failure "$VAULT" "$d" "$rc" "$tmp" "$err"
+    rm -f "$tmp" "$err"
     continue
   fi
+  rm -f "$err"
   strip_em_dashes "$tmp"
 # No email addresses in a tracked file. See redact_emails.
 redact_emails "$tmp"

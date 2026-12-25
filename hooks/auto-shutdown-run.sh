@@ -6,6 +6,7 @@ transcript="$1"
 out="$2"
 prompt_file="$3"
 today="$4"
+VAULT="$5"
 
 [ -f "$transcript" ] || exit 0
 [ -f "$prompt_file" ] || exit 0
@@ -26,7 +27,8 @@ CLAUDE_BIN="$(claude_bin)"
 # day on the next session start. Without this filter, days of earlier work get
 # folded into today's log and their own days stay blank.
 slice="$(mktemp)"
-trap 'rm -f "$slice"' EXIT
+tmp="" err=""
+trap 'rm -f "$slice" "$slice.small" "$tmp" "$err"' EXIT
 if command -v jq >/dev/null 2>&1; then
   # Long strings are truncated for the same reason the catch-up hook truncates:
   # a heavy day can overflow the model's context, and a failed run writes no log.
@@ -60,21 +62,29 @@ if grep -q 'command-name>[^<]*shutdown' "$slice" 2>/dev/null \
   exit 0
 fi
 
-tmp="$(mktemp)"
+# Shrink last: the checks above need the full slice.
+if command -v jq >/dev/null 2>&1 && should_shrink "$VAULT" "$slice"; then
+  printf '%s\n' "$transcript" | shrink_day "$VAULT" "$today" "$slice"
+fi
+
+tmp="$(mktemp)" && err="$(mktemp)" || exit 0
 {
   cat "$prompt_file"
   printf "\n\nToday's date: %s\n\n=== SESSION TRANSCRIPT (JSONL, one message per line) ===\n" "$today"
   cat "$slice"
-} | CC_AUTO_SHUTDOWN=1 "$CLAUDE_BIN" -p --no-session-persistence --model sonnet > "$tmp" 2>/dev/null
+} | run_generator "$CLAUDE_BIN" > "$tmp" 2>"$err"
+rc=$?
 
 # Only keep the output if it is actually a log. A non-empty check is not enough:
 # an API error string is non-empty, and writing it here would poison the day
 # permanently (catch-up skips days that already have a file). Leaving the day
 # unwritten is recoverable; a bad log is not.
 if ! is_valid_log "$tmp"; then
-  rm -f "$tmp"
+  record_log_failure "$VAULT" "$today" "$rc" "$tmp" "$err"
+  rm -f "$tmp" "$err"
   exit 0
 fi
+rm -f "$err"
 
 # The em dash ban is stated in auto-shutdown-prompt.md and the model still
 # emits them. A prompt instruction is a

@@ -18,5 +18,5 @@ transcript="$(json_field "$input" transcript_path)"
 
 today="$(date +%F)"
 detach bash "$SCRIPT_DIR/auto-shutdown-run.sh" "$transcript" \
-  "$(pos_dir "$CLAUDE_PROJECT_DIR" daily-logs)/$today-convo.md" "$SCRIPT_DIR/auto-shutdown-prompt.md" "$today"
+  "$(pos_dir "$CLAUDE_PROJECT_DIR" daily-logs)/$today-convo.md" "$SCRIPT_DIR/auto-shutdown-prompt.md" "$today" "$CLAUDE_PROJECT_DIR"
 exit 0
