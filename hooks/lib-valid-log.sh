@@ -154,3 +154,93 @@ claude_bin() {
   done
   return 1
 }
+
+# --- Very large days ---------------------------------------------------------
+#
+# LOG_STR_CAP limits each string, not the day. A very large day still reached
+# the generator as one oversized message: some Claude Code versions refuse it,
+# others save it to a file and show the model only its first and last lines. So
+# a day over the limit is shrunk to what was said and done: messages, short tool
+# inputs and tool errors. Tool output, thinking and attachments are dropped. The
+# transcript itself is never changed.
+#
+# Two optional settings in .claude/personal-os.json:
+#   "log-shrink": "large" (default, only days over the limit) or "always"
+#   "log-shrink-above-mb": 1.5 (default; 1 MB = 1,000,000 bytes, measured after
+#   the LOG_STR_CAP cut: the whole day in catch-up, one session at session end)
+LOG_SHRINK_ABOVE_MB=1.5
+LOG_SHRINK_STR_CAPS="2000 1000 500 200"
+LOG_SHRINK_TOOL_CAP=300
+
+# should_shrink <root> <file>: does this day need shrinking? A missing file,
+# a missing key or a value that makes no sense means the default.
+should_shrink() {
+  local conf="$1/.claude/personal-os.json" mode="" mb="" size
+  if [ -f "$conf" ]; then
+    mode="$(jq -r '."log-shrink" // empty | strings' "$conf" 2>/dev/null | tr -d '\r')"
+    mb="$(jq -r '."log-shrink-above-mb" // empty | tonumber? | select(. > 0 and . < 100000)' "$conf" 2>/dev/null | tr -d '\r')"
+  fi
+  [ "$mode" = "always" ] && [ -z "$LOG_SHRINK_FITTING" ] && return 0
+  size="$(wc -c < "$2" 2>/dev/null | tr -d ' ')"
+  awk -v s="${size:-0}" -v m="${mb:-$LOG_SHRINK_ABOVE_MB}" 'BEGIN { exit !(s > m * 1000000) }'
+}
+
+# shrink_day <root> <date> <day file>, transcript paths on stdin: replace the day
+# file with its shrunk form, keeping as much of each message as fits the limit.
+# If any transcript cannot be shrunk, the day file is left as it was: a partial
+# day would still give a valid log, and that log would block a retry.
+shrink_day() {
+  local files cap f ok
+  files="$(cat)"
+  for cap in $LOG_SHRINK_STR_CAPS; do
+    ok=1
+    while IFS= read -r f; do shrink_transcript "$f" "$2" "$cap" || ok=""; done <<< "$files" > "$3.small"
+    [ -n "$ok" ] && [ -s "$3.small" ] || break
+    mv "$3.small" "$3"
+    LOG_SHRINK_FITTING=1 should_shrink "$1" "$3" || break
+  done
+  rm -f "$3.small"
+}
+
+# shrink_transcript <transcript> <date> <cap>: the shrunk form of one local day.
+# Read line by line, so one broken line does not end the day early.
+shrink_transcript() {
+  jq -cR --arg d "$2" --argjson cap "$3" --argjson tcap "$LOG_SHRINK_TOOL_CAP" '
+    def localday: (.timestamp // "") as $t | if $t == "" then "" else (try ($t | sub("\\.[0-9]+"; "") | fromdateiso8601 | strflocaltime("%Y-%m-%d")) catch $t[0:10]) end;
+    def clip($n): if length > $n then .[0:$n] + "…[truncated]" else . end;
+    fromjson? | objects
+    | select((.type == "user" or .type == "assistant") and localday == $d)
+    | . as $l
+    | (.message.content // "") as $c
+    | [ if ($c | type) == "string" then {text: ($c | clip($cap))}
+        else $c[]
+          | if .type == "text" then {text: (.text | clip($cap))}
+            elif .type == "tool_use" then {tool: .name, input: (.input | tostring | clip($tcap))}
+            elif .type == "tool_result" and .is_error == true then {tool_error: ((.content | tostring) | clip($tcap))}
+            else empty end
+        end ]
+    | select(length > 0)
+    | {ts: $l.timestamp, role: $l.type, parts: .}
+  ' "$1" 2>/dev/null
+}
+
+# run_generator <claude>: prompt on stdin, log on stdout. The prompt already
+# says not to use tools; starting without them, and without the user's MCP
+# servers and slash commands, leaves that room for the transcript.
+run_generator() {
+  CC_AUTO_SHUTDOWN=1 "$1" -p --no-session-persistence --model sonnet \
+    --tools "" --strict-mcp-config --disable-slash-commands
+}
+
+# A generator run that leaves no valid log is noted in .claude/state/log-failures,
+# one line per try, so health.sh can say so at the next session start instead of
+# the day going blank with no sign of it. Only the date, exit code and a fixed
+# reason are kept: the reply itself can quote the transcript. Lines are only
+# appended here; health.sh moves the file aside before reading it.
+record_log_failure() {  # $1 root, $2 date, $3 exit code, $4 output, $5 errors
+  local why="reply was not a log"
+  [ -s "$4" ] || why="no reply"
+  cat "$4" "$5" 2>/dev/null | grep -qi 'prompt is too long' && why="prompt is too long"
+  mkdir -p "$1/.claude/state" 2>/dev/null || return 0
+  printf '%s: %s (exit %s)\n' "$2" "$why" "$3" >> "$1/.claude/state/log-failures"
+}
